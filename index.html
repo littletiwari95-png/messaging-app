@@ -66,7 +66,39 @@
       }
 
       firebase.initializeApp(firebaseConfig);
-      const db = firebase.firestore();
+      // Request camera and microphone permissions
+    (async () => {
+      try {
+        const cameraPermission = await navigator.permissions.query({ name: 'camera' });
+        const micPermission = await navigator.permissions.query({ name: 'microphone' });
+        const cameraGranted = cameraPermission.state === 'granted';
+        const micGranted = micPermission.state === 'granted';
+
+        if (!cameraGranted || !micGranted) {
+          const [cameraResult, micResult] = await Promise.all([
+            navigator.permissions.request({ name: 'camera' }),
+            navigator.permissions.request({ name: 'microphone' })
+          ]);
+          const cameraOk = cameraResult.state === 'granted';
+          const micOk = micResult.state === 'granted';
+          if (!cameraOk || !micOk) {
+            alert('Camera and/or microphone permission denied. Some features may not work.');
+          }
+        }
+        // Optionally test media devices
+        if (cameraOk || micOk) {
+          const stream = await navigator.mediaDevices.getUserMedia({
+            video: cameraOk,
+            audio: micOk
+          });
+          // window.stream = stream; // keep for later use if needed
+        }
+      } catch (err) {
+        console.error('Permission request failed:', err);
+      }
+    })();
+
+    const db = firebase.firestore();
       const storage = firebase.storage();
 
       let imageFile = null;
