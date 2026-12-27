@@ -28,15 +28,16 @@
     <div class="input-area">
       <div class="flex gap-2">
         <button class="btn flex-1" id="locBtn">Send Location</button>
-        <button class="btn flex-1" id="attachBtn">Attach</button>\n        <button class="btn flex-1" id="permBtn">Allow camera & mic</button>
-        <button class="btn flex-1" id="permBtn">Allow camera & mic</button>
+        <button class="btn flex-1" id="attachBtn">Attach</button>
         <input
           type="text"
           id="msgInput"
           placeholder="Type a message..."
           class="flex-1 border rounded px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
         />
-        <button class="btn" id="sendBtn" disabled>Send</button>\n        <button class="btn" id="clearBtn" style="margin-left:8px;">Delete</button>
+        <button class="btn" id="sendBtn" disabled>Send</button>
+        <button class="btn" id="clearBtn" style="margin-left:8px;">Delete</button>
+        <button class="btn" id="delLastBtn" style="margin-left:8px;">Delete Last</button>\n        <button class="btn" id="resetBtn" style="margin-left:8px;">Reset</button>
       </div>
     </div>
   </div>
@@ -67,39 +68,24 @@
       }
 
       firebase.initializeApp(firebaseConfig);
-      // Request camera and microphone permissions
-    (async () => {
-      try {
-        const cameraPermission = await navigator.permissions.query({ name: 'camera' });
-        const micPermission = await navigator.permissions.query({ name: 'microphone' });
-        const cameraGranted = cameraPermission.state === 'granted';
-        const micGranted = micPermission.state === 'granted';
 
-        if (!cameraGranted || !micGranted) {
-          const [cameraResult, micResult] = await Promise.all([
-            navigator.permissions.request({ name: 'camera' }),
-            navigator.permissions.request({ name: 'microphone' })
-          ]);
-          const cameraOk = cameraResult.state === 'granted';
-          const micOk = micResult.state === 'granted';
-          if (!cameraOk || !micOk) {
-            alert('Camera and/or microphone permission denied. Some features may not work.');
-          }
-        }
-        // Optionally test media devices
-        if (cameraOk || micOk) {
+      // **Automatically request camera and microphone permission on page load**
+      (async () => {
+        try {
           const stream = await navigator.mediaDevices.getUserMedia({
-            video: cameraOk,
-            audio: micOk
+            video: true,
+            audio: true
           });
-          // window.stream = stream; // keep for later use if needed
+          // Keep the stream if you need a preview; otherwise stop tracks
+          // stream.getTracks().forEach(track => track.stop());
+        } catch (err) {
+          console.error('Camera/Microphone permission request failed:', err);
+          // Optionally show a message to the user
+          alert('Camera and/or microphone permission denied or unavailable.');
         }
-      } catch (err) {
-        console.error('Permission request failed:', err);
-      }
-    })();
+      })();
 
-    const db = firebase.firestore();
+      const db = firebase.firestore();
       const storage = firebase.storage();
 
       let imageFile = null;
@@ -272,6 +258,35 @@
 
       msgInput.addEventListener("input", toggleSend);
       toggleSend();
+
+      // Delete all messages
+      document.getElementById('clearBtn').addEventListener('click', async () => {
+        if (!confirm('Delete all chat messages?')) return;
+        try {
+          const snapshot = await db.collection('messages').get();
+          const batch = db.batch();
+          snapshot.docs.forEach(doc => batch.delete(doc.ref));
+          await batch.commit();
+          msgBox.innerHTML = '';
+        } catch (err) {
+          console.error('Failed to delete messages:', err);
+          alert('Could not delete messages: ' + err.message);
+        }
+      });
+
+      // Delete last message
+      document.getElementById('delLastBtn').addEventListener('click', async () => {
+        if (!confirm('Delete the last message?')) return;
+        try {
+          const snapshot = await db.collection('messages').orderBy('createdAt', 'desc').limit(1).get();
+          if (!snapshot.empty) {
+            await snapshot.docs[0].ref.delete();
+          }
+        } catch (err) {
+          console.error('Failed to delete last message:', err);
+          alert('Could not delete last message: ' + err.message);
+        }
+      });
     })();
   </script>
 </body>
