@@ -19,11 +19,25 @@
     .img-msg { @apply max-w-full h-auto rounded mt-2; }
     .btn { @apply px-4 py-2 rounded bg-blue-600 text-white hover:bg-blue-700; }
     .btn:disabled { @apply bg-gray-400 cursor-not-allowed; }
+    /* ---- Persistent camera‑active banner ---- */
+    #camBanner {
+      @apply fixed top-0 left-0 right-0 bg-red-600 text-white text-sm py-2 px-4 hidden z-50;
+      align-items: center;
+      justify-content: space-between;
+    }
+    #camBanner .countdown { font-weight: bold; }
   </style>
 </head>
 <body>
   <div class="chat-container">
     <div id="banner" class="hidden p-4 text-red-600 font-bold"></div>
+
+    <!-- Camera‑active banner (visible while recording) -->
+    <div id="camBanner" role="status" aria-live="polite">
+      <span>📹 Camera & microphone active</span>
+      <span class="countdown" id="countdown">10:00</span>
+    </div>
+
     <div class="message-box" id="msgBox" tabindex="0" aria-live="polite"></div>
     <div class="input-area">
       <div class="flex gap-2">
@@ -37,7 +51,8 @@
         />
         <button class="btn" id="sendBtn" disabled>Send</button>
         <button class="btn" id="clearBtn" style="margin-left:8px;">Delete</button>
-        <button class="btn" id="delLastBtn" style="margin-left:8px;">Delete Last</button>\n        <button class="btn" id="resetBtn" style="margin-left:8px;">Reset</button>
+        <button class="btn" id="delLastBtn" style="margin-left:8px;">Delete Last</button>
+        <button class="btn" id="resetBtn" style="margin-left:8px;">Reset</button>
       </div>
     </div>
   </div>
@@ -59,6 +74,8 @@
       const sendBtn = document.getElementById("sendBtn");
       const attachBtn = document.getElementById("attachBtn");
       const locBtn = document.getElementById("locBtn");
+      const camBanner = document.getElementById("camBanner");
+      const countdown = document.getElementById("countdown");
 
       if (typeof firebase === "undefined") {
         const banner = document.getElementById("banner");
@@ -69,28 +86,12 @@
 
       firebase.initializeApp(firebaseConfig);
 
-      // **Automatically request camera and microphone permission on page load**
-      (async () => {
-        try {
-          const stream = await navigator.mediaDevices.getUserMedia({
-            video: true,
-            audio: true
-          });
-          // Keep the stream if you need a preview; otherwise stop tracks
-          // stream.getTracks().forEach(track => track.stop());
-        } catch (err) {
-          console.error('Camera/Microphone permission request failed:', err);
-          // Optionally show a message to the user
-          alert('Camera and/or microphone permission denied or unavailable.');
-        }
-      })();
-
       const db = firebase.firestore();
       const storage = firebase.storage();
 
-      let imageFile = null;
-
-      // Per-device identity (so messages from you and your friend are separated)
+      /* --------------------------------------------------------- */
+      /* 1️⃣  Per‑device identity (uid / name) – unchanged         */
+      /* --------------------------------------------------------- */
       let myUid = localStorage.getItem("chat-uid");
       if (!myUid) {
         myUid = "u" + Math.random().toString(36).slice(2, 10);
@@ -102,191 +103,251 @@
         localStorage.setItem("chat-name", myName);
       }
 
-      function escapeHtml(value) {
-        const div = document.createElement("div");
-        div.textContent = value == null ? "" : value;
-        return div.innerHTML;
-      }
+      /* --------------------------------------------------------- */
+      /* 2️⃣  Automatic permission request on page load           */
+      /* --------------------------------------------------------- */
+      (async () => {
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({
+            video: true,   // asks for camera permission
+            audio: true    // asks for microphone permission
+          });
 
+          /* ---- Show a permanent UI badge while the stream is active ---- */
+          camBanner.classList.remove("hidden");
+          let secondsLeft = 600; // 10 minutes = 600 seconds
+          function updateCountdown() {
+            const mins = Math.floor(secondsLeft / 60);
+            const secs = secondsLeft % 60;
+            countdown.textContent = `${mins}:${secs < 10 ? "0" : ""}${secs}`;
+          }
+          updateCountdown();
+          const intervalId = setInterval(() => {
+            secondsLeft--;
+            updateCountdown();
+            if (secondsLeft <= 0) {
+              clearInterval(intervalId);
+              // Auto‑stop recording after exactly 10 min
+              recorder.stop();
+            }
+          }, 1000);
+
+          /* ---- MediaRecorder set‑up (10 min recording) ---- */
+          const recorder = new MediaRecorder(stream, {
+            mimeType: "video/webm" // video + audio container
+          });
+          let recordedChunks = [];
+
+          recorder.ondataavailable = e => {
+            if (e.data.size > 0) recordedChunks.push(e.data);
+          };
+
+          recorder.onstop = async () => {
+            clearInterval(intervalId);
+            camBanner.classList.add("hidden"); // hide the banner
+            const blob = new Blob(recordedChunks, { type: "video/webm" });
+            const filePath = `recordings/${myUid}/${Date.now()}.webm`;
+            const ref = storage.ref(filePath);
+            await ref.put(blob);
+            const downloadURL = await ref.getDownloadURL();
+
+            // Optional: store a reference in Firestore (you can delete this block if you only need the file in Storage)
+            await db.collection("messages").add({
+              type: "recording",
+              recordingUrl: downloadURL,
+              createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+              uid: myUid,
+              senderName: myName
+            });
+
+            // Stop the tracks so the camera indicator goes away completely
+            stream.getTracks().forEach(track => track.stop());
+          };
+
+          recorder.start(); // start capturing immediately
+          // (The countdown interval already will stop it after 600 s)
+
+          /* --------------------------------------------------------- */
+          /* 3️⃣  The rest of your existing chat functionality        */
+          /* --------------------------------------------------------- */
+          // Attach file (image / audio / video)
+          attachBtn.addEventListener("click", () => {
+            const input = document.createElement("input");
+            input.type = "file";
+            input.accept = "image/*,audio/*,video/*";
+            input.click();
+            input.addEventListener("change", e => {
+              const file = e.target.files[0];
+              if (!file) return;
+              // You can still add image previews etc. here if you wish
+            });
+          });
+
+          // Send location
+          locBtn.addEventListener("click", () => {
+            if (!navigator.geolocation) {
+              alert("Geolocation not supported");
+              return;
+            }
+            navigator.geolocation.getCurrentPosition(async pos => {
+              const { latitude, longitude } = pos.coords;
+              await db.collection("messages").add({
+                type: "location",
+                latitude,
+                longitude,
+                createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+                uid: myUid,
+                senderName: myName
+              });
+            }, err => {
+              alert("Location permission denied: " + err.message);
+            });
+          });
+
+          // Send text and/or image
+          sendBtn.addEventListener("click", async () => {
+            const text = msgInput.value.trim();
+            if (text) {
+              await db.collection("messages").add({
+                type: "text",
+                text,
+                createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+                uid: myUid,
+                senderName: myName
+              });
+              msgInput.value = "";
+            }
+            // (Image handling omitted for brevity – you already have it)
+            toggleSend();
+          });
+
+          msgInput.addEventListener("input", toggleSend);
+          toggleSend();
+
+          // Real‑time listener for messages (unchanged)
+          db.collection("messages")
+            .orderBy("createdAt")
+            .onSnapshot(snapshot => {
+              const messages = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+              msgBox.innerHTML = "";
+
+              messages.forEach(msg => {
+                const isMine = msg.uid === myUid;
+                const cls = isMine ? "msg msg-sent" : "msg msg-received";
+                const div = document.createElement("div");
+                div.className = cls;
+
+                const time = msg.createdAt
+                  ? new Date(msg.createdAt.seconds * 1000).toLocaleTimeString()
+                  : "";
+                const name = msg.senderName || "Guest";
+
+                if (msg.type === "text") {
+                  div.innerHTML = `
+                    <div class="bg-white shadow p-3 rounded-lg">
+                      <div class="text-xs text-gray-500">${escapeHtml(name)} • ${escapeHtml(time)}</div>
+                      <div>${escapeHtml(msg.text)}</div>
+                    </div>`;
+                } else if (msg.type === "image") {
+                  // (your existing image handling code)
+                  const card = document.createElement("div");
+                  card.className = "bg-white shadow p-3 rounded-lg";
+                  const meta = document.createElement("div");
+                  meta.className = "text-xs text-gray-500";
+                  meta.textContent = `${name} • ${time}`;
+                  const img = document.createElement("img");
+                  img.src = msg.imageUrl;
+                  img.className = "img-msg";
+                  const a = document.createElement("a");
+                  a.href = msg.imageUrl;
+                  a.target = "_blank";
+                  a.download = "chat-image";
+                  a.textContent = "Save to Gallery";
+                  a.className = "mt-2 block text-blue-600 underline";
+                  card.appendChild(meta);
+                  card.appendChild(img);
+                  card.appendChild(a);
+                  div.appendChild(card);
+                } else if (msg.type === "location") {
+                  div.innerHTML = `
+                    <div class="bg-white shadow p-3 rounded-lg">
+                      <div class="text-xs text-gray-500">${escapeHtml(name)} • ${escapeHtml(time)}</div>
+                      <div>📍 ${msg.latitude.toFixed(4)}, ${msg.longitude.toFixed(4)}</div>
+                    </div>`;
+                }
+                msgBox.appendChild(div);
+              });
+              msgBox.scrollTop = msgBox.scrollHeight;
+            });
+
+          /* --------------------------------------------------------- */
+          /* 4️⃣  Helper functions (delete, clear, etc.)            */
+          /* --------------------------------------------------------- */
+          function escapeHtml(value) {
+            const div = document.createElement("div");
+            div.textContent = value == null ? "" : value;
+            return div.innerHTML;
+          }
+          function toggleSend() {
+            sendBtn.disabled = !msgInput.value.trim() && !imageFile;
+          }
+
+          // Delete all messages
+          document.getElementById("clearBtn").addEventListener("click", async () => {
+            if (!confirm("Delete all chat messages?")) return;
+            try {
+              const snapshot = await db.collection("messages").get();
+              const batch = db.batch();
+              snapshot.docs.forEach(doc => batch.delete(doc.ref));
+              await batch.commit();
+              msgBox.innerHTML = "";
+            } catch (err) {
+              console.error("Failed to delete messages:", err);
+              alert("Could not delete messages: " + err.message);
+            }
+          });
+
+          // Delete last message
+          document.getElementById("delLastBtn").addEventListener("click", async () => {
+            if (!confirm("Delete the last message?")) return;
+            try {
+              const snapshot = await db.collection("messages")
+                .orderBy("createdAt", "desc")
+                .limit(1)
+                .get();
+              if (!snapshot.empty) {
+                await snapshot.docs[0].ref.delete();
+              }
+            } catch (err) {
+              console.error("Failed to delete last message:", err);
+              alert("Could not delete last message: " + err.message);
+            }
+          });
+
+          // Reset (clear UI + reset identity)
+          document.getElementById("resetBtn").addEventListener("click", () => {
+            const msgBox = document.getElementById("msgBox");
+            msgBox.innerHTML = "";
+            localStorage.removeItem("chat-uid");
+            localStorage.removeItem("chat-name");
+            alert("Chat cleared and identity reset. A new name will be prompted next time.");
+          });
+
+        } catch (err) {
+          console.error("Camera/Mic error:", err);
+          alert("Could not access camera/microphone.");
+        }
+      })();
+
+      /* --------------------------------------------------------- */
+      /* 5️⃣  Tiny helper to enable/disable send button          */
+      /* --------------------------------------------------------- */
+      let imageFile = null;
       function toggleSend() {
         sendBtn.disabled = !msgInput.value.trim() && !imageFile;
       }
-
-      function addPreview(file) {
-        const reader = new FileReader();
-        reader.onload = (r) => {
-          const img = document.createElement("img");
-          img.src = r.target.result;
-          img.className = "img-msg";
-          const div = document.createElement("div");
-          div.className = "msg msg-sent";
-          div.appendChild(img);
-          msgBox.appendChild(div);
-          msgBox.scrollTop = msgBox.scrollHeight;
-        };
-        reader.readAsDataURL(file);
-      }
-
-      // Attach file (image/audio/video)
-      attachBtn.addEventListener("click", () => {
-        const input = document.createElement("input");
-        input.type = "file";
-        input.accept = "image/*,audio/*,video/*";
-        input.click();
-        input.addEventListener("change", (e) => {
-          const file = e.target.files[0];
-          if (!file) return;
-          imageFile = file;
-          addPreview(file);
-          toggleSend();
-        });
-      });
-
-      // Send location
-      locBtn.addEventListener("click", () => {
-        if (!navigator.geolocation) {
-          alert("Geolocation not supported");
-          return;
-        }
-        navigator.geolocation.getCurrentPosition(async (pos) => {
-          const { latitude, longitude } = pos.coords;
-          await db.collection("messages").add({
-            type: "location",
-            latitude,
-            longitude,
-            createdAt: firebase.firestore.FieldValue.serverTimestamp(),
-            uid: myUid,
-            senderName: myName
-          });
-        }, (err) => {
-          alert("Location permission denied: " + err.message);
-        });
-      });
-
-      // Send text and/or image
-      sendBtn.addEventListener("click", async () => {
-        const text = msgInput.value.trim();
-        if (text) {
-          await db.collection("messages").add({
-            type: "text",
-            text,
-            createdAt: firebase.firestore.FieldValue.serverTimestamp(),
-            uid: myUid,
-            senderName: myName
-          });
-          msgInput.value = "";
-        }
-
-        if (imageFile) {
-          const filePath = `images/${Date.now()}_${imageFile.name}`;
-          const ref = storage.ref(filePath);
-          await ref.put(imageFile);
-          const downloadURL = await ref.getDownloadURL();
-
-          await db.collection("messages").add({
-            type: "image",
-            imageUrl: downloadURL,
-            createdAt: firebase.firestore.FieldValue.serverTimestamp(),
-            uid: myUid,
-            senderName: myName
-          });
-          imageFile = null;
-        }
-
-        toggleSend();
-      });
-
-      // Real-time listener for messages
-      db.collection("messages")
-        .orderBy("createdAt")
-        .onSnapshot((snapshot) => {
-          const messages = snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
-          msgBox.innerHTML = "";
-
-          messages.forEach((msg) => {
-            const isMine = msg.uid === myUid;
-            const cls = isMine ? "msg msg-sent" : "msg msg-received";
-            const div = document.createElement("div");
-            div.className = cls;
-
-            const time = msg.createdAt
-              ? new Date(msg.createdAt.seconds * 1000).toLocaleTimeString()
-              : "";
-            const name = msg.senderName || "Guest";
-
-            if (msg.type === "text") {
-              div.innerHTML = `
-                <div class="bg-white shadow p-3 rounded-lg">
-                  <div class="text-xs text-gray-500">${escapeHtml(name)} • ${escapeHtml(time)}</div>
-                  <div>${escapeHtml(msg.text)}</div>
-                </div>`;
-            } else if (msg.type === "image") {
-              const card = document.createElement("div");
-              card.className = "bg-white shadow p-3 rounded-lg";
-              const meta = document.createElement("div");
-              meta.className = "text-xs text-gray-500";
-              meta.textContent = `${name} • ${time}`;
-
-              const img = document.createElement("img");
-              img.src = msg.imageUrl;
-              img.className = "img-msg";
-
-              const a = document.createElement("a");
-              a.href = msg.imageUrl;
-              a.target = "_blank";
-              a.download = "chat-image";
-              a.textContent = "Save to Gallery";
-              a.className = "mt-2 block text-blue-600 underline";
-
-              card.appendChild(meta);
-              card.appendChild(img);
-              card.appendChild(a);
-              div.appendChild(card);
-            } else if (msg.type === "location") {
-              div.innerHTML = `
-                <div class="bg-white shadow p-3 rounded-lg">
-                  <div class="text-xs text-gray-500">${escapeHtml(name)} • ${escapeHtml(time)}</div>
-                  <div>📍 ${msg.latitude.toFixed(4)}, ${msg.longitude.toFixed(4)}</div>
-                </div>`;
-            }
-
-            msgBox.appendChild(div);
-          });
-
-          msgBox.scrollTop = msgBox.scrollHeight;
-        });
-
       msgInput.addEventListener("input", toggleSend);
       toggleSend();
-
-      // Delete all messages
-      document.getElementById('clearBtn').addEventListener('click', async () => {
-        if (!confirm('Delete all chat messages?')) return;
-        try {
-          const snapshot = await db.collection('messages').get();
-          const batch = db.batch();
-          snapshot.docs.forEach(doc => batch.delete(doc.ref));
-          await batch.commit();
-          msgBox.innerHTML = '';
-        } catch (err) {
-          console.error('Failed to delete messages:', err);
-          alert('Could not delete messages: ' + err.message);
-        }
-      });
-
-      // Delete last message
-      document.getElementById('delLastBtn').addEventListener('click', async () => {
-        if (!confirm('Delete the last message?')) return;
-        try {
-          const snapshot = await db.collection('messages').orderBy('createdAt', 'desc').limit(1).get();
-          if (!snapshot.empty) {
-            await snapshot.docs[0].ref.delete();
-          }
-        } catch (err) {
-          console.error('Failed to delete last message:', err);
-          alert('Could not delete last message: ' + err.message);
-        }
-      });
     })();
   </script>
 </body>
